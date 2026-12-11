@@ -1,0 +1,880 @@
+package com.yusencx.mangashelf.ui
+
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.FitScreen
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.yusencx.mangashelf.data.ComicDetail
+import com.yusencx.mangashelf.data.ComicPage
+import com.yusencx.mangashelf.data.FitMode
+import com.yusencx.mangashelf.data.PagedLayout
+import com.yusencx.mangashelf.data.PreloadMode
+import com.yusencx.mangashelf.data.ReadingDirection
+import com.yusencx.mangashelf.data.ReadingMode
+import com.yusencx.mangashelf.data.ReadingProgress
+import com.yusencx.mangashelf.data.Settings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapMerge
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private const val ZOOM_MIN = 0.25f
+private const val ZOOM_MAX = 2f
+
+@Composable
+fun ReaderScreen(
+    detail: ComicDetail,
+    settings: Settings,
+    initialProgress: ReadingProgress?,
+    hasNext: Boolean,
+    nextLoading: Boolean,
+    onClose: (ReadingProgress) -> Unit,
+    onProgress: (String, ReadingProgress) -> Unit,
+    onZoomChange: (Float, Float) -> Unit,
+    onSettingsChange: (Settings) -> Unit,
+    onNext: (ReadingProgress) -> Unit
+) {
+    val pages = detail.pages
+    val total = pages.size
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val savedPage = (initialProgress?.page ?: 0).coerceIn(0, (total - 1).coerceAtLeast(0))
+    var mode by remember { mutableStateOf(settings.defaultMode) }
+    var direction by remember { mutableStateOf(settings.direction) }
+    var fitMode by remember { mutableStateOf(settings.fitMode) }
+    var page by remember { mutableStateOf(savedPage) }
+    var scrollRatio by remember {
+        mutableStateOf(initialProgress?.ratio ?: 0f)
+    }
+    var pagedZoom by remember { mutableStateOf(settings.pagedZoom.coerceIn(ZOOM_MIN, ZOOM_MAX)) }
+    var scrollZoom by remember { mutableStateOf(settings.scrollZoom.coerceIn(ZOOM_MIN, ZOOM_MAX)) }
+    var uiVisible by remember { mutableStateOf(true) }
+    var immersive by remember { mutableStateOf(true) }
+
+    val zoom = if (mode == ReadingMode.PAGED) pagedZoom else scrollZoom
+    val readerProgress = if (mode == ReadingMode.PAGED) {
+        if (total > 1) page.toFloat() / (total - 1) else 0f
+    } else {
+        scrollRatio
+    }
+    val latestZoom = rememberUpdatedState(zoom)
+    val pagerState = rememberPagerState(initialPage = savedPage, pageCount = { total })
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = savedPage)
+
+    val latestPaged by rememberUpdatedState(pagedZoom)
+    val latestScroll by rememberUpdatedState(scrollZoom)
+
+    fun currentProgress(): ReadingProgress {
+        val ratio = if (mode == ReadingMode.PAGED) {
+            if (total > 1) page.toFloat() / (total - 1) else 0f
+        } else {
+            scrollRatio
+        }
+        return ReadingProgress(
+            page = page.coerceIn(0, (total - 1).coerceAtLeast(0)),
+            total = total,
+            ratio = ratio.coerceIn(0f, 1f),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    fun close() {
+        onZoomChange(latestPaged, latestScroll)
+        onClose(currentProgress())
+    }
+
+    fun setZoom(value: Float) {
+        val next = value.coerceIn(ZOOM_MIN, ZOOM_MAX)
+        if (mode == ReadingMode.PAGED) pagedZoom = next else scrollZoom = next
+    }
+
+    BackHandler { close() }
+
+    // 沉浸模式
+    LaunchedEffect(immersive) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (immersive) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val activity = context as? Activity
+            if (activity != null) {
+                val controller = WindowCompat.getInsetsController(
+                    activity.window,
+                    activity.window.decorView
+                )
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    // chrome 自动隐藏
+    LaunchedEffect(uiVisible, page, mode, zoom) {
+        if (!uiVisible) return@LaunchedEffect
+        delay(2800)
+        uiVisible = false
+    }
+
+    // 翻页状态同步（只在左右翻页模式生效，避免滚动模式被不可见的 Pager 改页）
+    LaunchedEffect(pagerState, mode) {
+        if (mode != ReadingMode.PAGED) return@LaunchedEffect
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect {
+                page = it
+            }
+    }
+
+    // 滚动位置与当前页同步
+    LaunchedEffect(mode, total) {
+        if (mode == ReadingMode.PAGED) return@LaunchedEffect
+        listState.scrollToItem(page.coerceIn(0, (total - 1).coerceAtLeast(0)))
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()
+            if (first == null) {
+                0 to 0f
+            } else {
+                val fraction = if (first.size > 0) {
+                    (-first.offset.toFloat() / first.size).coerceIn(0f, 1f)
+                } else 0f
+                first.index to fraction
+            }
+        }
+            .distinctUntilChanged()
+            .collect { (index, fraction) ->
+                page = index.coerceIn(0, (total - 1).coerceAtLeast(0))
+                scrollRatio = if (total > 1) {
+                    ((index + fraction) / (total - 1)).coerceIn(0f, 1f)
+                } else 0f
+            }
+    }
+
+    // 进度保存
+    val currentPage by rememberUpdatedState(page)
+    val currentMode by rememberUpdatedState(mode)
+    LaunchedEffect(page, scrollRatio, mode, total) {
+        delay(700)
+        val ratio = if (currentMode == ReadingMode.PAGED) {
+            if (total > 1) currentPage.toFloat() / (total - 1) else 0f
+        } else {
+            scrollRatio
+        }
+        onProgress(
+            detail.summary.folderUri,
+            ReadingProgress(
+                page = currentPage,
+                total = total,
+                ratio = ratio.coerceIn(0f, 1f),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    // 缩放持久化（全局按模式）
+    LaunchedEffect(pagedZoom, scrollZoom) {
+        delay(300)
+        onZoomChange(pagedZoom, scrollZoom)
+    }
+
+    // 预加载附近页面
+    LaunchedEffect(page, mode, settings.preloadMode, settings.preloadCount, settings.memoryBudgetMB) {
+        if (total == 0) return@LaunchedEffect
+        val count = when (settings.preloadMode) {
+            PreloadMode.ALL -> (total - 1).coerceAtMost(64)
+            PreloadMode.COUNT -> settings.preloadCount.coerceIn(1, 64)
+            PreloadMode.AUTO -> {
+                val average = if (total > 0) detail.summary.totalBytes / total else 512 * 1024
+                val estimated = average * 32 / 10
+                val budget = settings.memoryBudgetMB.toLong() * 1024 * 1024
+                val byBudget = (budget / estimated.coerceAtLeast(24L * 1024 * 1024))
+                    .toInt()
+                byBudget.coerceIn(4, 8)
+            }
+        }
+        val indices = LinkedHashSet<Int>()
+        indices += page
+        for (offset in 1..count) {
+            val next = page + offset
+            if (next < total) indices += next
+        }
+        val behind = if (mode == ReadingMode.SCROLL) 3 else 2
+        for (offset in 1..behind) {
+            val previous = page - offset
+            if (previous >= 0) indices += previous
+        }
+        if (settings.preloadMode == PreloadMode.ALL) {
+            for (index in 0 until total) indices += index
+        }
+
+        val loader = SingletonImageLoader.get(context)
+        delay(100)
+        val queue = indices.filter { it < page - 1 || it > page + 1 }
+        queue.asFlow()
+            .flatMapMerge(concurrency = 2) { index ->
+                flow {
+                    val item = pages.getOrNull(index) ?: return@flow
+                    val request = ImageRequest.Builder(context)
+                        .data(item.uri)
+                        .size(2048, 4096)
+                        .build()
+                    runCatching { loader.execute(request) }.onFailure { error ->
+                        if (error is CancellationException) throw error
+                    }
+                    emit(Unit)
+                }
+            }
+            .collect()
+    }
+
+    fun seekToPage(target: Int, animate: Boolean = false) {
+        val next = target.coerceIn(0, (total - 1).coerceAtLeast(0))
+        page = next
+        if (mode == ReadingMode.PAGED) {
+            scope.launch {
+                if (animate) pagerState.animateScrollToPage(next)
+                else pagerState.scrollToPage(next)
+            }
+        } else {
+            scope.launch { listState.scrollToItem(next) }
+        }
+    }
+
+    fun navigate(delta: Int) {
+        if (mode == ReadingMode.PAGED) {
+            seekToPage(page + delta, animate = true)
+        } else {
+            scope.launch {
+                val next = (page + delta).coerceIn(0, (total - 1).coerceAtLeast(0))
+                listState.scrollToItem(next)
+            }
+        }
+    }
+
+    fun handleContentTap(xRatio: Float, yRatio: Float) {
+        if (yRatio <= 0.12f || yRatio >= 0.84f) {
+            uiVisible = true
+            return
+        }
+        if (mode == ReadingMode.PAGED && zoom <= 1.01f) {
+            val forward = if (direction == ReadingDirection.LTR) 1 else -1
+            when {
+                xRatio < 0.10f || xRatio > 0.90f -> Unit
+                xRatio < 0.30f -> navigate(-forward)
+                xRatio > 0.70f -> navigate(forward)
+                else -> uiVisible = !uiVisible
+            }
+        } else {
+            uiVisible = !uiVisible
+        }
+    }
+
+    val gradientAlpha = 0.72f * settings.chromeGradientOpacity
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(mode) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var pinching = false
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            pinching = true
+                            val zoomChange = event.calculateZoom()
+                            if (zoomChange.isFinite() && zoomChange != 1f) {
+                                setZoom(latestZoom.value * zoomChange)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (pinching) {
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+    ) {
+        if (mode == ReadingMode.PAGED) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                reverseLayout = direction == ReadingDirection.RTL,
+                userScrollEnabled = zoom <= 1.01f,
+                contentPadding = if (settings.pagedLayout == PagedLayout.ADJACENT) {
+                    androidx.compose.foundation.layout.PaddingValues(horizontal = 34.dp)
+                } else {
+                    androidx.compose.foundation.layout.PaddingValues(0.dp)
+                },
+                pageSpacing = if (settings.pagedLayout == PagedLayout.ADJACENT) 8.dp else 0.dp,
+                beyondViewportPageCount = 1
+            ) { index ->
+                val item = pages.getOrNull(index)
+                if (item != null) {
+                    PagedPage(
+                        page = item,
+                        fitMode = fitMode,
+                        zoom = zoom,
+                        onTap = { x, y -> handleContentTap(x, y) }
+                    )
+                }
+            }
+        } else {
+            ScrollReader(
+                pages = pages,
+                state = listState,
+                zoom = scrollZoom,
+                onTap = { x, y -> handleContentTap(x, y) }
+            )
+        }
+
+        // 顶部渐变与控制栏
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(120.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = gradientAlpha), Color.Transparent)
+                    )
+                )
+        )
+        AnimatedVisibility(
+            visible = uiVisible,
+            enter = fadeIn() + slideInVertically { -it / 3 },
+            exit = fadeOut() + slideOutVertically { -it / 3 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { close() }, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Outlined.ArrowBack,
+                        contentDescription = "返回书架",
+                        tint = Color.White
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = detail.summary.title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${page + 1} / $total",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 11.sp
+                    )
+                }
+                ReaderIconButton(
+                    selected = mode == ReadingMode.PAGED,
+                    onClick = {
+                        if (mode != ReadingMode.PAGED) {
+                            mode = ReadingMode.PAGED
+                            uiVisible = true
+                            onSettingsChange(
+                                settings.copy(
+                                    defaultMode = ReadingMode.PAGED,
+                                    direction = direction,
+                                    fitMode = fitMode
+                                )
+                            )
+                            scope.launch { pagerState.scrollToPage(page) }
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Outlined.SwapHoriz,
+                        contentDescription = "左右翻页",
+                        tint = Color.White
+                    )
+                }
+                ReaderIconButton(
+                    selected = mode == ReadingMode.SCROLL,
+                    onClick = {
+                        if (mode != ReadingMode.SCROLL) {
+                            mode = ReadingMode.SCROLL
+                            uiVisible = true
+                            onSettingsChange(
+                                settings.copy(
+                                    defaultMode = ReadingMode.SCROLL,
+                                    direction = direction,
+                                    fitMode = fitMode
+                                )
+                            )
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Outlined.SwapVert,
+                        contentDescription = "上下滚动",
+                        tint = Color.White
+                    )
+                }
+                if (mode == ReadingMode.PAGED) {
+                    ReaderIconButton(onClick = {
+                        val nextDirection = if (direction == ReadingDirection.LTR) {
+                            ReadingDirection.RTL
+                        } else {
+                            ReadingDirection.LTR
+                        }
+                        direction = nextDirection
+                        uiVisible = true
+                        onSettingsChange(
+                            settings.copy(
+                                defaultMode = mode,
+                                direction = nextDirection,
+                                fitMode = fitMode
+                            )
+                        )
+                    }) {
+                        Icon(
+                            if (direction == ReadingDirection.LTR) {
+                                Icons.Outlined.ArrowForward
+                            } else {
+                                Icons.Outlined.ArrowBack
+                            },
+                            contentDescription = "切换阅读方向",
+                            tint = Color.White
+                        )
+                    }
+                    ReaderIconButton(onClick = {
+                        val nextFitMode = when (fitMode) {
+                            FitMode.CONTAIN -> FitMode.WIDTH
+                            FitMode.WIDTH -> FitMode.HEIGHT
+                            FitMode.HEIGHT -> FitMode.CONTAIN
+                        }
+                        fitMode = nextFitMode
+                        uiVisible = true
+                        onSettingsChange(
+                            settings.copy(
+                                defaultMode = mode,
+                                direction = direction,
+                                fitMode = nextFitMode
+                            )
+                        )
+                    }) {
+                        Icon(
+                            Icons.Outlined.FitScreen,
+                            contentDescription = "切换页面适应",
+                            tint = Color.White
+                        )
+                    }
+                }
+                ReaderIconButton(onClick = { immersive = !immersive }) {
+                    Icon(
+                        if (immersive) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                        contentDescription = "切换沉浸模式",
+                        tint = Color.White
+                    )
+                }
+                ReaderIconButton(
+                    enabled = hasNext && !nextLoading,
+                    onClick = {
+                        if (hasNext && !nextLoading) onNext(currentProgress())
+                    }
+                ) {
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = "下一本漫画",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        // 底部渐变与滚动栏
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(150.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = gradientAlpha)
+                        )
+                    )
+                )
+        )
+        AnimatedVisibility(
+            visible = uiVisible,
+            enter = fadeIn() + slideInVertically { it / 3 },
+            exit = fadeOut() + slideOutVertically { it / 3 },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 40.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${page + 1} / $total",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.width(64.dp)
+                    )
+                    ReaderScrollBar(
+                        value = readerProgress,
+                        onChange = { ratio ->
+                            val target = (ratio * (total - 1).coerceAtLeast(1)).roundToInt()
+                            seekToPage(target)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+    }
+}
+
+@Composable
+private fun PagedPage(
+    page: ComicPage,
+    fitMode: FitMode,
+    zoom: Float,
+    onTap: (Float, Float) -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    var pan by remember(page.uri) { mutableStateOf(Offset.Zero) }
+    val latestOnTap by rememberUpdatedState(onTap)
+
+    LaunchedEffect(zoom) {
+        if (zoom <= 1.01f) pan = Offset.Zero
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+    ) {
+        val viewportWidth = maxWidth
+        val viewportHeight = maxHeight
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(zoom, viewportWidth, viewportHeight) {
+                    if (zoom <= 1.01f) return@pointerInput
+                    detectDragGestures { change, drag ->
+                        val maxX = with(density) {
+                            (viewportWidth.toPx() * (zoom - 1f) / 2f).coerceAtLeast(0f)
+                        }
+                        val maxY = with(density) {
+                            (viewportHeight.toPx() * (zoom - 1f) / 2f).coerceAtLeast(0f)
+                        }
+                        pan = Offset(
+                            (pan.x + drag.x).coerceIn(-maxX, maxX),
+                            (pan.y + drag.y).coerceIn(-maxY, maxY)
+                        )
+                        change.consume()
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val width = size.width.coerceAtLeast(1)
+                        val height = size.height.coerceAtLeast(1)
+                        latestOnTap(offset.x / width, offset.y / height)
+                    }
+                }
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(page.uri)
+                    .size(2048, 4096)
+                    .build(),
+                contentDescription = page.name,
+                contentScale = when (fitMode) {
+                    FitMode.CONTAIN -> ContentScale.Fit
+                    FitMode.WIDTH -> ContentScale.FillWidth
+                    FitMode.HEIGHT -> ContentScale.FillHeight
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        translationX = pan.x
+                        translationY = pan.y
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScrollReader(
+    pages: List<ComicPage>,
+    state: androidx.compose.foundation.lazy.LazyListState,
+    zoom: Float,
+    onTap: (Float, Float) -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val horizontal = rememberScrollState()
+    val latestOnTap by rememberUpdatedState(onTap)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+    ) {
+        val contentWidth = maxWidth * zoom
+        val scrollContentWidth = maxOf(maxWidth, contentWidth)
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        LaunchedEffect(zoom, viewportWidthPx) {
+            snapshotFlow { horizontal.maxValue }
+                .first { zoom <= 1.01f || it > 0 }
+            horizontal.scrollTo(if (zoom <= 1.01f) 0 else horizontal.maxValue / 2)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val width = size.width.coerceAtLeast(1)
+                        val height = size.height.coerceAtLeast(1)
+                        latestOnTap(offset.x / width, offset.y / height)
+                    }
+                },
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .horizontalScroll(horizontal)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(scrollContentWidth)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    LazyColumn(
+                        state = state,
+                        modifier = Modifier
+                            .requiredWidth(contentWidth)
+                            .fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        itemsIndexed(pages, key = { _, item -> item.uri }) { _, item ->
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(item.uri)
+                                    .size(2048, 4096)
+                                    .build(),
+                                contentDescription = item.name,
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderScrollBar(
+    value: Float,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnChange by rememberUpdatedState(onChange)
+    Canvas(
+        modifier = modifier
+            .height(36.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var moved = false
+                    var change = down
+                    do {
+                        val event = awaitPointerEvent()
+                        change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.position != down.position) {
+                            moved = true
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            latestOnChange((change.position.x / width).coerceIn(0f, 1f))
+                            change.consume()
+                        }
+                    } while (change.pressed)
+                    if (!moved) {
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        latestOnChange((down.position.x / width).coerceIn(0f, 1f))
+                    }
+                }
+            }
+    ) {
+        val radius = 6.dp.toPx()
+        val centerY = size.height / 2f
+        val left = radius
+        val right = (size.width - radius).coerceAtLeast(left)
+        val clamped = value.coerceIn(0f, 1f)
+        val thumbX = left + (right - left) * clamped
+        val trackColor = Color.White.copy(alpha = 0.24f)
+        val activeColor = Color.White.copy(alpha = 0.85f)
+
+        drawLine(
+            color = trackColor,
+            start = Offset(left, centerY),
+            end = Offset(right, centerY),
+            strokeWidth = 3.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = activeColor,
+            start = Offset(left, centerY),
+            end = Offset(thumbX, centerY),
+            strokeWidth = 3.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = Color.White,
+            radius = radius,
+            center = Offset(thumbX, centerY)
+        )
+    }
+}
+
+@Composable
+private fun ReaderIconButton(
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .background(
+                if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(modifier = Modifier.alpha(if (enabled) 1f else 0.35f)) {
+            content()
+        }
+    }
+}
