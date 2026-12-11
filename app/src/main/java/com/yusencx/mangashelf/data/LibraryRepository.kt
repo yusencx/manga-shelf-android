@@ -45,6 +45,12 @@ class LibraryRepository(private val context: Context) {
         return scanner.listSubfolders(uri)
     }
 
+    suspend fun expandShelfRoots(treeUri: Uri): ExpandedShelfRoots {
+        val documentUri = scanner.toDocumentUri(treeUri.toString())
+            ?: return ExpandedShelfRoots(emptyList(), emptyList())
+        return scanner.expandShelfRoots(documentUri)
+    }
+
     fun comicFolderName(folderUri: String): String? {
         val uri = scanner.toDocumentUri(folderUri) ?: return null
         return scanner.folderName(uri)

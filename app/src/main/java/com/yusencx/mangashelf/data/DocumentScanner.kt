@@ -101,6 +101,50 @@ class DocumentScanner(private val context: Context) {
             .map { FolderNode(it.uri.toString(), it.name) }
     }
 
+    /**
+     * 自动展开一个选中的根目录：沿单目录链继续向下，2+ 子目录的分支作为书架，
+     * 链上的图片目录作为单本漫画。根目录本身不作为书架。
+     */
+    suspend fun expandShelfRoots(root: Uri): ExpandedShelfRoots = withContext(Dispatchers.IO) {
+        val shelves = LinkedHashMap<String, FolderNode>()
+        val singles = LinkedHashSet<String>()
+
+        suspend fun visit(uri: Uri, name: String, depth: Int) {
+            if (depth > MAX_SCAN_DEPTH) return
+            val entries = listChildren(uri) ?: return
+            val subdirs = entries.filter {
+                it.isDirectory &&
+                    isVisibleFolder(it.name) &&
+                    !IGNORED_FOLDERS.contains(it.name)
+            }
+            val images = entries.filter {
+                !it.isDirectory && !it.name.startsWith(".") && isImageFile(it.name)
+            }
+
+            if (subdirs.size >= 2) {
+                val key = uri.toString()
+                if (!shelves.containsKey(key)) shelves[key] = FolderNode(key, name)
+                return
+            }
+            if (images.isNotEmpty()) singles += uri.toString()
+            if (subdirs.size == 1) {
+                visit(subdirs[0].uri, subdirs[0].name, depth + 1)
+            }
+        }
+
+        val rootEntries = listChildren(root) ?: return@withContext ExpandedShelfRoots(
+            shelves = emptyList(),
+            singles = emptyList()
+        )
+        for (entry in rootEntries) {
+            if (!entry.isDirectory) continue
+            if (!isVisibleFolder(entry.name) || IGNORED_FOLDERS.contains(entry.name)) continue
+            visit(entry.uri, entry.name, 1)
+        }
+
+        ExpandedShelfRoots(shelves.values.toList(), singles.toList())
+    }
+
     fun getComic(documentUri: Uri): ComicDetail? {
         val key = documentUri.toString()
         detailCache[key]?.let { return it }

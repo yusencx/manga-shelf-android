@@ -44,6 +44,11 @@ data class FolderNode(
     val name: String
 )
 
+data class ExpandedShelfRoots(
+    val shelves: List<FolderNode>,
+    val singles: List<String>
+)
+
 data class CachedComicDetail(
     val dirModified: Long,
     val detail: ComicDetail

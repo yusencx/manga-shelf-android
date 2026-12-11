@@ -110,7 +110,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val merged = current.shelves + fresh.map { node ->
             LibraryShelf(id = node.uri, name = node.name, rootUri = node.uri)
         }
-        val next = current.copy(shelves = merged.take(100))
+        val next = current.copy(shelves = merged.take(500))
         val addedCount = next.shelves.size - current.shelves.size
         if (addedCount <= 0) {
             notify("书架数量已达上限")
@@ -135,6 +135,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "已添加 $addedCount 个书架"
             }
         )
+    }
+
+    fun addShelfTree(treeUri: Uri) {
+        repository.takePersistablePermission(treeUri)
+        if (_state.value.importing) return
+        viewModelScope.launch {
+            _state.update { it.copy(importing = true) }
+            val result = runCatching { repository.expandShelfRoots(treeUri) }
+            val expanded = result.getOrNull()
+            if (expanded == null) {
+                _state.update { it.copy(importing = false) }
+                notify("读取文件夹失败，请重新选择")
+                return@launch
+            }
+
+            val current = _state.value.settings
+            val existingShelfUris = current.shelves.map { it.rootUri }.toSet()
+            val existingSingles = current.singleComics.toSet()
+            val freshShelves = expanded.shelves
+                .filter { it.uri !in existingShelfUris }
+                .distinctBy { it.uri }
+            val freshSingles = expanded.singles
+                .filter { it !in existingSingles }
+                .distinct()
+
+            if (freshShelves.isEmpty() && freshSingles.isEmpty()) {
+                _state.update { it.copy(importing = false) }
+                notify("没有新的书架或单本漫画可添加")
+                return@launch
+            }
+
+            val next = current.copy(
+                shelves = (
+                    current.shelves +
+                        freshShelves.map { node ->
+                            LibraryShelf(id = node.uri, name = node.name, rootUri = node.uri)
+                        }
+                    ).take(500),
+                singleComics = (current.singleComics + freshSingles).take(5000)
+            )
+            persistSettings(next)
+            _state.update {
+                it.copy(
+                    settings = next,
+                    scan = null,
+                    selection = LibrarySelection.All,
+                    importing = false
+                )
+            }
+            rescan()
+            notify(
+                "已添加 ${freshShelves.size} 个书架、${freshSingles.size} 本单本漫画"
+            )
+        }
     }
 
     fun importSingleComics(treeUri: Uri) {
@@ -164,7 +218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val next = current.copy(
-                singleComics = (current.singleComics + fresh.map { it.folderUri }).take(500)
+                singleComics = (current.singleComics + fresh.map { it.folderUri }).take(5000)
             )
             persistSettings(next)
 
@@ -364,8 +418,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shelves = next.shelves
                 .distinctBy { it.rootUri }
                 .map { it.copy(name = it.name.trim().ifBlank { "书架" }.take(80)) }
-                .take(100),
-            singleComics = next.singleComics.distinct().take(500),
+                .take(500),
+            singleComics = next.singleComics.distinct().take(5000),
             preloadCount = next.preloadCount.coerceIn(1, 200),
             memoryBudgetMB = next.memoryBudgetMB.coerceIn(256, 8192),
             chromeGradientOpacity = next.chromeGradientOpacity.coerceIn(0f, 1f),

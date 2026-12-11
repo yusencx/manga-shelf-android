@@ -119,18 +119,12 @@ fun LibraryScreen(
     var renameTarget by remember { mutableStateOf<LibraryShelf?>(null) }
     var propertiesTarget by remember { mutableStateOf<LibraryShelf?>(null) }
     var removeTarget by remember { mutableStateOf<LibraryShelf?>(null) }
-    var shelfPickRoot by remember { mutableStateOf<ShelfPickRoot?>(null) }
 
     val shelfPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                val node = viewModel.resolveShelfRoot(uri)
-                if (node != null) {
-                    shelfPickRoot = ShelfPickRoot(uri, node)
-                }
-            }
+            viewModel.addShelfTree(uri)
         }
     }
     val singlePicker = rememberLauncherForActivityResult(
@@ -586,18 +580,6 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { removeTarget = null }) { Text("取消") }
-            }
-        )
-    }
-
-    shelfPickRoot?.let { pick ->
-        ShelfPickerDialog(
-            root = pick.node,
-            loadSubfolders = { uri -> viewModel.listSubfolders(uri) },
-            onClose = { shelfPickRoot = null },
-            onConfirm = { nodes ->
-                viewModel.addShelves(pick.treeUri, nodes)
-                shelfPickRoot = null
             }
         )
     }
@@ -1178,7 +1160,3 @@ private fun ShelfPropertiesDialog(
     )
 }
 
-private data class ShelfPickRoot(
-    val treeUri: Uri,
-    val node: FolderNode
-)
