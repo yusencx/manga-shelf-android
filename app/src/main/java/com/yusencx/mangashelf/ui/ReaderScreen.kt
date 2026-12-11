@@ -231,22 +231,33 @@ fun ReaderScreen(
         listState.scrollToItem(page.coerceIn(0, (total - 1).coerceAtLeast(0)))
         snapshotFlow {
             val info = listState.layoutInfo
-            val first = info.visibleItemsInfo.firstOrNull()
-            if (first == null) {
-                0 to 0f
+            val visible = info.visibleItemsInfo
+            val first = visible.firstOrNull()
+            if (first == null || info.totalItemsCount == 0) {
+                Triple(0, 0f, false)
             } else {
-                val fraction = if (first.size > 0) {
-                    (-first.offset.toFloat() / first.size).coerceIn(0f, 1f)
-                } else 0f
-                first.index to fraction
+                val last = visible.last()
+                val endVisible = last.index >= total - 1 &&
+                    last.offset + last.size <= info.viewportEndOffset + 1
+                val scrolled = first.index > 0 || listState.firstVisibleItemScrollOffset > 0
+                if (endVisible && scrolled) {
+                    Triple((total - 1).coerceAtLeast(0), 0f, true)
+                } else {
+                    val fraction = if (first.size > 0) {
+                        (-first.offset.toFloat() / first.size).coerceIn(0f, 1f)
+                    } else 0f
+                    Triple(first.index, fraction, false)
+                }
             }
         }
             .distinctUntilChanged()
-            .collect { (index, fraction) ->
+            .collect { (index, fraction, atEnd) ->
                 page = index.coerceIn(0, (total - 1).coerceAtLeast(0))
-                scrollRatio = if (total > 1) {
-                    ((index + fraction) / (total - 1)).coerceIn(0f, 1f)
-                } else 0f
+                scrollRatio = when {
+                    atEnd -> 1f
+                    total > 1 -> ((index + fraction) / (total - 1)).coerceIn(0f, 1f)
+                    else -> 0f
+                }
             }
     }
 
