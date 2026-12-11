@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -86,6 +87,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import com.yusencx.mangashelf.data.ComicDetail
 import com.yusencx.mangashelf.data.ComicPage
 import com.yusencx.mangashelf.data.FitMode
@@ -97,18 +99,17 @@ import com.yusencx.mangashelf.data.ReadingProgress
 import com.yusencx.mangashelf.data.Settings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.asFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapMerge
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val ZOOM_MIN = 0.25f
 private const val ZOOM_MAX = 2f
+// 滚动模式下未加载页面的占位宽高比（宽/高），让列表先按固定高度布局，避免高度为 0 时整章同时加载
+private const val SCROLL_PLACEHOLDER_ASPECT = 0.7f
 
 @Composable
 fun ReaderScreen(
@@ -150,6 +151,8 @@ fun ReaderScreen(
     val latestZoom = rememberUpdatedState(zoom)
     val pagerState = rememberPagerState(initialPage = savedPage, pageCount = { total })
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = savedPage)
+    // 记录已解码页面的宽高比，滚动列表用它做占位高度，避免图片加载前高度为 0 导致整章同时进入组合
+    val pageAspects = remember { HashMap<String, Float>() }
 
     val latestPaged by rememberUpdatedState(pagedZoom)
     val latestScroll by rememberUpdatedState(scrollZoom)
@@ -274,11 +277,12 @@ fun ReaderScreen(
         onZoomChange(pagedZoom, scrollZoom)
     }
 
-    // 预加载附近页面
-    LaunchedEffect(page, mode, settings.preloadMode, settings.preloadCount, settings.memoryBudgetMB) {
+    // 预加载：当前页前后 2 张最优先，然后按顺序加载后面的页，最后按倒序加载前面的页。
+    // 串行执行，避免并发导致后面的图片先加载、当前区域反而空白。
+    LaunchedEffect(mode, total, settings.preloadMode, settings.preloadCount, settings.memoryBudgetMB) {
         if (total == 0) return@LaunchedEffect
         val count = when (settings.preloadMode) {
-            PreloadMode.ALL -> (total - 1).coerceAtMost(64)
+            PreloadMode.ALL -> total
             PreloadMode.COUNT -> settings.preloadCount.coerceIn(1, 64)
             PreloadMode.AUTO -> {
                 val average = if (total > 0) detail.summary.totalBytes / total else 512 * 1024
@@ -289,39 +293,62 @@ fun ReaderScreen(
                 byBudget.coerceIn(4, 8)
             }
         }
-        val indices = LinkedHashSet<Int>()
-        indices += page
-        for (offset in 1..count) {
-            val next = page + offset
-            if (next < total) indices += next
-        }
-        val behind = if (mode == ReadingMode.SCROLL) 3 else 2
-        for (offset in 1..behind) {
-            val previous = page - offset
-            if (previous >= 0) indices += previous
-        }
-        if (settings.preloadMode == PreloadMode.ALL) {
-            for (index in 0 until total) indices += index
+        val near = if (mode == ReadingMode.SCROLL) 2 else 1
+        val limit = if (settings.preloadMode == PreloadMode.ALL) total else count
+
+        fun buildQueue(target: Int): List<Int> {
+            val ordered = LinkedHashSet<Int>()
+            for (offset in 0..near) {
+                if (offset > 0) {
+                    val previous = target - offset
+                    if (previous >= 0) ordered += previous
+                }
+                val next = target + offset
+                if (next < total) ordered += next
+            }
+            for (offset in near + 1..limit) {
+                val next = target + offset
+                if (next < total) ordered += next
+            }
+            for (offset in near + 1..limit) {
+                val previous = target - offset
+                if (previous >= 0) ordered += previous
+            }
+            return ordered.toList()
         }
 
         val loader = SingletonImageLoader.get(context)
         delay(100)
-        val queue = indices.filter { it < page - 1 || it > page + 1 }
-        queue.asFlow()
-            .flatMapMerge(concurrency = 2) { index ->
-                flow {
-                    val item = pages.getOrNull(index) ?: return@flow
-                    val request = ImageRequest.Builder(context)
-                        .data(item.uri)
-                        .size(2048, 4096)
-                        .build()
-                    runCatching { loader.execute(request) }.onFailure { error ->
-                        if (error is CancellationException) throw error
+        while (isActive) {
+            val target = currentPage
+            var targetMoved = false
+            for (index in buildQueue(target)) {
+                if (!isActive) return@LaunchedEffect
+                if (currentPage != target) {
+                    targetMoved = true
+                    break
+                }
+                val item = pages.getOrNull(index) ?: continue
+                val request = ImageRequest.Builder(context)
+                    .data(item.uri)
+                    .size(2048, 4096)
+                    .build()
+                try {
+                    val result = loader.execute(request)
+                    if (result is SuccessResult && result.image.height > 0) {
+                        pageAspects[item.uri] =
+                            result.image.width.toFloat() / result.image.height
                     }
-                    emit(Unit)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    // 单页失败不影响后续页面
                 }
             }
-            .collect()
+            if (!targetMoved && currentPage == target) {
+                snapshotFlow { currentPage }.first { it != target }
+            }
+        }
     }
 
     fun seekToPage(target: Int, animate: Boolean = false) {
@@ -422,6 +449,7 @@ fun ReaderScreen(
                 pages = pages,
                 state = listState,
                 zoom = scrollZoom,
+                aspects = pageAspects,
                 onTap = { x, y -> handleContentTap(x, y) }
             )
         }
@@ -722,6 +750,7 @@ private fun ScrollReader(
     pages: List<ComicPage>,
     state: androidx.compose.foundation.lazy.LazyListState,
     zoom: Float,
+    aspects: MutableMap<String, Float>,
     onTap: (Float, Float) -> Unit
 ) {
     val context = LocalContext.current
@@ -773,18 +802,37 @@ private fun ScrollReader(
                             .fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        itemsIndexed(pages, key = { _, item -> item.uri }) { _, item ->
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
+                        itemsIndexed(pages, key = { _, item -> item.uri }) { index, item ->
+                            val placeholderAspect = aspects[item.uri] ?: SCROLL_PLACEHOLDER_ASPECT
+                            var aspect by remember(item.uri) { mutableStateOf(placeholderAspect) }
+                            val request = remember(item.uri) {
+                                ImageRequest.Builder(context)
                                     .data(item.uri)
                                     .size(2048, 4096)
-                                    .build(),
-                                contentDescription = item.name,
-                                contentScale = ContentScale.FillWidth,
+                                    .build()
+                            }
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 1.dp)
-                            )
+                                    .aspectRatio(aspect)
+                                    .background(Color(0xFF101010))
+                            ) {
+                                AsyncImage(
+                                    model = request,
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.FillWidth,
+                                    onSuccess = { state ->
+                                        val image = state.result.image
+                                        if (image.height > 0) {
+                                            val actual = image.width.toFloat() / image.height
+                                            aspects[item.uri] = actual
+                                            aspect = actual
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }
