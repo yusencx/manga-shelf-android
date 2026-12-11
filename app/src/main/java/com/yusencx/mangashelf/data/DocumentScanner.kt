@@ -319,11 +319,6 @@ class DocumentScanner(private val context: Context) {
         val collectedEntries =
             if (!keepNested) listOfNotNull(cachedDetail) else emptyList()
 
-        // 书架扫描时，书籍文件夹不再向下拆；单本导入时保留子文件夹里的漫画。
-        if (detail != null && !keepNested) {
-            return FolderResult(comics = listOf(detail), collected = collectedEntries)
-        }
-
         if (subdirectories.isEmpty()) {
             if (detail == null) counters.skipped.incrementAndGet()
             return FolderResult(
@@ -475,7 +470,7 @@ class DocumentScanner(private val context: Context) {
     private fun isVisibleFolder(name: String): Boolean = !name.startsWith(".")
 
     private companion object {
-        const val MAX_SCAN_DEPTH = 16
+        const val MAX_SCAN_DEPTH = 64
         const val MAX_COMICS = 500
         const val METADATA_FILE_NAME = "metadata.json"
 
