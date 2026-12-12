@@ -385,6 +385,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openPreviousComic(finalProgress: ReadingProgress) {
+        if (_state.value.readerSwitching) return
+        val reader = _state.value.reader ?: return
+        val currentUri = reader.summary.folderUri
+        saveProgress(currentUri, finalProgress)
+
+        val queue = _state.value.readerQueue
+        val index = queue.indexOfFirst { it.folderUri == currentUri }
+        val previous = queue.getOrNull(index - 1) ?: return
+
+        viewModelScope.launch {
+            _state.update { it.copy(readerSwitching = true) }
+            val detail = runCatching { repository.getComicDetail(previous.folderUri) }.getOrNull()
+            if (detail == null) {
+                _state.update { it.copy(readerSwitching = false) }
+                notify("无法打开上一本漫画")
+                return@launch
+            }
+            _state.update { state ->
+                if (state.reader?.summary?.folderUri != currentUri) {
+                    state.copy(readerSwitching = false)
+                } else {
+                    state.copy(
+                        reader = detail,
+                        readerInitialProgress = null,
+                        readerSwitching = false
+                    )
+                }
+            }
+        }
+    }
+
     fun saveProgress(folderUri: String, progress: ReadingProgress) {
         val sanitized = progress.copy(
             page = progress.page.coerceIn(0, (progress.total - 1).coerceAtLeast(0)),

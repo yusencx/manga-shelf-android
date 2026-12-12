@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Fullscreen
@@ -117,12 +118,14 @@ fun ReaderScreen(
     settings: Settings,
     initialProgress: ReadingProgress?,
     hasNext: Boolean,
+    hasPrevious: Boolean,
     nextLoading: Boolean,
     onClose: (ReadingProgress) -> Unit,
     onProgress: (String, ReadingProgress) -> Unit,
     onZoomChange: (Float, Float) -> Unit,
     onSettingsChange: (Settings) -> Unit,
-    onNext: (ReadingProgress) -> Unit
+    onNext: (ReadingProgress) -> Unit,
+    onPrevious: (ReadingProgress) -> Unit
 ) {
     val pages = detail.pages
     val total = pages.size
@@ -434,7 +437,38 @@ fun ReaderScreen(
         if (mode == ReadingMode.PAGED) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(mode, direction, pagedZoom, page, total, hasNext, nextLoading) {
+                        if (mode != ReadingMode.PAGED || pagedZoom > 1.01f) {
+                            return@pointerInput
+                        }
+                        val threshold = 56.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPage = page
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                totalDx = change.position.x - down.position.x
+                                totalDy = change.position.y - down.position.y
+                            } while (event.changes.any { it.pressed })
+                            if (startPage != total - 1 || !hasNext || nextLoading) {
+                                return@awaitEachGesture
+                            }
+                            if (abs(totalDx) < threshold || abs(totalDx) <= abs(totalDy) * 1.5f) {
+                                return@awaitEachGesture
+                            }
+                            val forward = if (direction == ReadingDirection.LTR) {
+                                totalDx < 0
+                            } else {
+                                totalDx > 0
+                            }
+                            if (forward) onNext(currentProgress())
+                        }
+                    },
                 reverseLayout = direction == ReadingDirection.RTL,
                 userScrollEnabled = zoom <= 1.01f,
                 contentPadding = if (settings.pagedLayout == PagedLayout.ADJACENT) {
@@ -660,11 +694,26 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = {
+                            if (hasPrevious && !nextLoading) onPrevious(currentProgress())
+                        },
+                        enabled = hasPrevious && !nextLoading,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.ChevronLeft,
+                            contentDescription = "上一本漫画",
+                            tint = Color.White.copy(
+                                alpha = if (hasPrevious && !nextLoading) 0.9f else 0.3f
+                            )
+                        )
+                    }
                     Text(
                         text = "${page + 1} / $total",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 12.sp,
-                        modifier = Modifier.width(64.dp)
+                        modifier = Modifier.width(58.dp)
                     )
                     ReaderScrollBar(
                         value = readerProgress,
@@ -674,6 +723,21 @@ fun ReaderScreen(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    IconButton(
+                        onClick = {
+                            if (hasNext && !nextLoading) onNext(currentProgress())
+                        },
+                        enabled = hasNext && !nextLoading,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.ChevronRight,
+                            contentDescription = "下一本漫画",
+                            tint = Color.White.copy(
+                                alpha = if (hasNext && !nextLoading) 0.9f else 0.3f
+                            )
+                        )
+                    }
                 }
             }
         }
