@@ -102,6 +102,8 @@ class SettingsStore(context: Context) {
                 .toFloat().coerceIn(0f, 1f),
             pagedZoom = json.optDouble("pagedZoom", 1.0).toFloat().coerceIn(0.25f, 2f),
             scrollZoom = json.optDouble("scrollZoom", 1.0).toFloat().coerceIn(0.25f, 2f),
+            scrollFlingSpeed = json.optDouble("scrollFlingSpeed", 1.5)
+                .toFloat().coerceIn(0.5f, 3f),
             comicsPerPage = json.optInt("comicsPerPage", 24).coerceIn(6, 120)
         )
     }
@@ -132,6 +134,7 @@ class SettingsStore(context: Context) {
             .put("chromeGradientOpacity", settings.chromeGradientOpacity.toDouble())
             .put("pagedZoom", settings.pagedZoom.toDouble())
             .put("scrollZoom", settings.scrollZoom.toDouble())
+            .put("scrollFlingSpeed", settings.scrollFlingSpeed.toDouble())
             .put("comicsPerPage", settings.comicsPerPage)
     }
 

@@ -10,6 +10,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -75,6 +78,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -495,6 +499,12 @@ fun ReaderScreen(
                 state = listState,
                 zoom = scrollZoom,
                 aspects = pageAspects,
+                flingSpeed = settings.scrollFlingSpeed,
+                endReached = page >= total - 1 && hasNext && !nextLoading,
+                direction = direction,
+                onNextBook = {
+                    if (hasNext && !nextLoading) onNext(currentProgress())
+                },
                 onTap = { x, y -> handleContentTap(x, y) }
             )
         }
@@ -826,12 +836,21 @@ private fun ScrollReader(
     state: androidx.compose.foundation.lazy.LazyListState,
     zoom: Float,
     aspects: MutableMap<String, Float>,
+    flingSpeed: Float,
+    endReached: Boolean,
+    direction: ReadingDirection,
+    onNextBook: () -> Unit,
     onTap: (Float, Float) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val horizontal = rememberScrollState()
     val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnNextBook by rememberUpdatedState(onNextBook)
+    val baseFling = ScrollableDefaults.flingBehavior()
+    val flingBehavior = remember(baseFling, flingSpeed) {
+        ScaledFlingBehavior(baseFling, flingSpeed.coerceIn(0.5f, 3f))
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -850,6 +869,41 @@ private fun ScrollReader(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(endReached, direction, zoom) {
+                    if (!endReached) return@pointerInput
+                    val minDistance = 48.dp.toPx()
+                    val minSpeed = 650.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        var last = down.position
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            last = change.position
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                        } while (event.changes.any { it.pressed })
+                        val velocity = tracker.calculateVelocity()
+                        val dx = last.x - down.position.x
+                        val dy = last.y - down.position.y
+                        val swipeUp = -dy > minDistance &&
+                            -velocity.y > minSpeed &&
+                            abs(velocity.y) >= abs(velocity.x) * 1.2f
+                        val swipeAside = zoom <= 1.01f &&
+                            abs(dx) > minDistance &&
+                            abs(velocity.x) > minSpeed &&
+                            abs(velocity.x) >= abs(velocity.y) * 1.2f &&
+                            (
+                                if (direction == ReadingDirection.LTR) {
+                                    velocity.x < 0
+                                } else {
+                                    velocity.x > 0
+                                }
+                                )
+                        if (swipeUp || swipeAside) latestOnNextBook()
+                    }
+                }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val width = size.width.coerceAtLeast(1)
@@ -875,6 +929,7 @@ private fun ScrollReader(
                         modifier = Modifier
                             .requiredWidth(contentWidth)
                             .fillMaxHeight(),
+                        flingBehavior = flingBehavior,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         itemsIndexed(pages, key = { _, item -> item.uri }) { index, item ->
@@ -999,5 +1054,17 @@ private fun ReaderIconButton(
         Box(modifier = Modifier.alpha(if (enabled) 1f else 0.35f)) {
             content()
         }
+    }
+}
+
+/**
+ * 按倍率缩放惯性速度的 FlingBehavior，用于“滚动惯性”设置。
+ */
+private class ScaledFlingBehavior(
+    private val delegate: FlingBehavior,
+    private val speed: Float
+) : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        return delegate.run { performFling(initialVelocity * speed) }
     }
 }

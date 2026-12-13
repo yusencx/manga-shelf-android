@@ -79,6 +79,7 @@ data class Settings(
     val chromeGradientOpacity: Float = 1f,
     val pagedZoom: Float = 1f,
     val scrollZoom: Float = 1f,
+    val scrollFlingSpeed: Float = 1.5f,
     val comicsPerPage: Int = 24
 )
 

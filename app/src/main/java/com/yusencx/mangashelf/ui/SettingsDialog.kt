@@ -168,6 +168,31 @@ fun SettingsDialog(
                     )
                     Hint("控制阅读器顶部和底部渐变遮罩的强度，0% 为完全透明，100% 为默认。")
 
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "滚动惯性",
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${(draft.scrollFlingSpeed * 10).roundToInt() / 10f}×",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Slider(
+                        value = draft.scrollFlingSpeed,
+                        onValueChange = {
+                            draft = draft.copy(
+                                scrollFlingSpeed = (it * 10).roundToInt() / 10f
+                            )
+                        },
+                        valueRange = 0.5f..3f,
+                        steps = 24
+                    )
+                    Hint("上下滚动模式松手后的惯性速度，数值越大滑得越远；快速上滑到头后也更容易触发下一本。")
+
                     Spacer(Modifier.height(20.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     Spacer(Modifier.height(18.dp))
