@@ -502,27 +502,11 @@ fun ReaderScreen(
                 }
             }
     ) {
-        if (pullActive) {
-            AdjacentComicPreview(
-                imageUri = if (pullTarget > 0) nextComicCoverUri else previousComicLastPageUri,
-                label = if (pullTarget > 0) "下一本" else "上一本",
-                axis = pullAxis,
-                target = pullTarget,
-                direction = direction,
-                pull = pullOffset,
-                size = readerSize
-            )
-        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged {
                     readerSize = Size(it.width.toFloat(), it.height.toFloat())
-                }
-                .graphicsLayer {
-                    translationX = pullOffset.x
-                    translationY = pullOffset.y
-                    clip = true
                 }
                 .background(Color.Black)
                 .pointerInput(
@@ -725,6 +709,37 @@ fun ReaderScreen(
                     onTap = { x, y -> handleContentTap(x, y) }
                 )
             }
+        }
+
+        if (pullActive) {
+            val panelSpan = if (pullAxis == 1) readerSize.width else readerSize.height
+            val panelDistance = if (pullAxis == 1) {
+                abs(pullOffset.x)
+            } else {
+                abs(pullOffset.y)
+            }
+            val panelRemaining = (panelSpan - panelDistance).coerceAtLeast(0f)
+            val fromEnd = if (pullAxis == 1) {
+                (pullTarget > 0 && direction == ReadingDirection.LTR) ||
+                    (pullTarget < 0 && direction == ReadingDirection.RTL)
+            } else {
+                pullTarget > 0
+            }
+            val panelSign = if (fromEnd) 1f else -1f
+            AdjacentComicPreview(
+                imageUri = if (pullTarget > 0) nextComicCoverUri else previousComicLastPageUri,
+                label = if (pullTarget > 0) "下一本" else "上一本",
+                panelOffset = if (pullAxis == 1) {
+                    Offset(panelSign * panelRemaining, 0f)
+                } else {
+                    Offset(0f, panelSign * panelRemaining)
+                },
+                labelAlignment = if (pullAxis == 1) {
+                    if (fromEnd) Alignment.CenterStart else Alignment.CenterEnd
+                } else {
+                    if (fromEnd) Alignment.TopCenter else Alignment.BottomCenter
+                }
+            )
         }
 
         // 顶部渐变与控制栏
@@ -1217,23 +1232,17 @@ private fun ReaderScrollBar(
 private fun AdjacentComicPreview(
     imageUri: String?,
     label: String,
-    axis: Int,
-    target: Int,
-    direction: ReadingDirection,
-    pull: Offset,
-    size: Size
+    panelOffset: Offset,
+    labelAlignment: Alignment
 ) {
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val revealRight = (target > 0 && direction == ReadingDirection.LTR) ||
-        (target < 0 && direction == ReadingDirection.RTL)
-    val distance = if (axis == 1) abs(pull.x) else abs(pull.y)
-    val span = if (axis == 1) size.width else size.height
-    val hidden = (span - distance).coerceAtLeast(0f)
-    val hiddenDp = with(density) { hidden.toDp() }
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationX = panelOffset.x
+                translationY = panelOffset.y
+            }
             .background(Color.Black)
     ) {
         if (!imageUri.isNullOrBlank()) {
@@ -1252,25 +1261,15 @@ private fun AdjacentComicPreview(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.42f))
         )
-        // 文字只放在已经露出的那条区域内，拖出多少就显示多少
-        Box(
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    start = if (axis == 1 && revealRight) hiddenDp else 0.dp,
-                    end = if (axis == 1 && !revealRight) hiddenDp else 0.dp,
-                    top = if (axis != 1 && target > 0) hiddenDp else 0.dp,
-                    bottom = if (axis != 1 && target < 0) hiddenDp else 0.dp
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+                .align(labelAlignment)
+                .padding(36.dp)
+        )
     }
 }
 
