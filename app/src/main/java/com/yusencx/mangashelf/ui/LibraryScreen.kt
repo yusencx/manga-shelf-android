@@ -81,6 +81,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
 import com.yusencx.mangashelf.data.ComicSummary
 import com.yusencx.mangashelf.data.FolderNode
 import com.yusencx.mangashelf.data.LibrarySelection
@@ -211,6 +214,21 @@ fun LibraryScreen(
         filteredComics
             .drop((currentPage - 1) * pageSize)
             .take(pageSize)
+    }
+
+    // 预先把当前页封面送进 Coil 缓存，避免列表末尾的封面在滚动中显示占位底色
+    val coverContext = LocalContext.current
+    LaunchedEffect(pagedComics) {
+        val loader = SingletonImageLoader.get(coverContext)
+        pagedComics.forEach { comic ->
+            if (comic.coverUri.isBlank()) return@forEach
+            loader.enqueue(
+                ImageRequest.Builder(coverContext)
+                    .data(comic.coverUri)
+                    .size(480, 640)
+                    .build()
+            )
+        }
     }
 
     LaunchedEffect(state.selection, query, sort, pageSize) {
@@ -592,13 +610,16 @@ private fun PaginationBar(
     onChange: (Int) -> Unit
 ) {
     var showJump by remember { mutableStateOf(false) }
-    val pageButtonCount = minOf(7, totalPages)
-    val maxStart = maxOf(1, totalPages - pageButtonCount + 1)
-    val start = minOf(
-        maxOf(1, page - pageButtonCount / 2),
-        maxStart
-    )
-    val end = start + pageButtonCount - 1
+    // 当前页之前固定 2 个，之后固定 5 个；靠近首尾时把空位让给另一侧
+    val beforeCount = 2
+    val afterCount = 5
+    val windowSize = beforeCount + afterCount + 1
+    val start = when {
+        page <= beforeCount + 1 -> 1
+        page >= totalPages - afterCount -> maxOf(1, totalPages - windowSize + 1)
+        else -> page - beforeCount
+    }
+    val end = minOf(totalPages, start + windowSize - 1)
     val pageButtons = (start..end).toList()
     val showFirst = start > 1
     val showLast = end < totalPages

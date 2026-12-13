@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +61,13 @@ fun ComicCard(
     modifier: Modifier = Modifier
 ) {
     val percent = if (progress != null) progressPercent(progress.page, comic.pageCount) else 0
+    val coverContext = LocalContext.current
+    val coverRequest = remember(comic.coverUri) {
+        ImageRequest.Builder(coverContext)
+            .data(comic.coverUri)
+            .size(480, 640)
+            .build()
+    }
 
     Column(
         modifier = modifier
@@ -79,10 +87,7 @@ fun ComicCard(
                 )
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(comic.coverUri)
-                    .size(480, 640)
-                    .build(),
+                model = coverRequest,
                 contentDescription = comic.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
