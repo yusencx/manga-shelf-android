@@ -130,9 +130,7 @@ fun ReaderScreen(
     hasNext: Boolean,
     hasPrevious: Boolean,
     nextComicCoverUri: String?,
-    nextComicTitle: String?,
     previousComicLastPageUri: String?,
-    previousComicTitle: String?,
     nextLoading: Boolean,
     onClose: (ReadingProgress) -> Unit,
     onProgress: (String, ReadingProgress) -> Unit,
@@ -175,6 +173,7 @@ fun ReaderScreen(
     var pullOffset by remember { mutableStateOf(Offset.Zero) }
     var pullActive by remember { mutableStateOf(false) }
     var pullTarget by remember { mutableStateOf(0) }
+    var pullAxis by remember { mutableStateOf(1) }
     var pullSettle by remember { mutableStateOf<Job?>(null) }
     var readerSize by remember { mutableStateOf(Size.Zero) }
 
@@ -488,8 +487,10 @@ fun ReaderScreen(
         if (pullActive) {
             AdjacentComicPreview(
                 imageUri = if (pullTarget > 0) nextComicCoverUri else previousComicLastPageUri,
-                title = if (pullTarget > 0) nextComicTitle else previousComicTitle,
-                label = if (pullTarget > 0) "下一本" else "上一本"
+                label = if (pullTarget > 0) "下一本" else "上一本",
+                axis = pullAxis,
+                target = pullTarget,
+                direction = direction
             )
         }
         Box(
@@ -589,6 +590,7 @@ fun ReaderScreen(
                                 target = nextDirection
                                 pulling = true
                                 pullTarget = target
+                                pullAxis = axis
                                 pullActive = true
                             }
                             if (pulling) {
@@ -1199,10 +1201,21 @@ private fun ReaderScrollBar(
 @Composable
 private fun AdjacentComicPreview(
     imageUri: String?,
-    title: String?,
-    label: String
+    label: String,
+    axis: Int,
+    target: Int,
+    direction: ReadingDirection
 ) {
     val context = LocalContext.current
+    val labelAlignment = when {
+        axis == 1 -> {
+            val revealRight = (target > 0 && direction == ReadingDirection.LTR) ||
+                (target < 0 && direction == ReadingDirection.RTL)
+            if (revealRight) Alignment.CenterEnd else Alignment.CenterStart
+        }
+        target > 0 -> Alignment.BottomCenter
+        else -> Alignment.TopCenter
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1219,35 +1232,20 @@ private fun AdjacentComicPreview(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        Column(
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
-                    )
-                )
-                .padding(start = 24.dp, end = 24.dp, top = 36.dp, bottom = 56.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = label,
-                color = Color.White.copy(alpha = 0.6f),
-                fontSize = 11.sp
-            )
-            if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-        }
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.42f))
+        )
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .align(labelAlignment)
+                .padding(36.dp)
+        )
     }
 }
 
