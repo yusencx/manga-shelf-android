@@ -27,6 +27,7 @@ data class ComicSummary(
     val folderUri: String,
     val title: String,
     val coverUri: String,
+    val lastPageUri: String = coverUri,
     val pageCount: Int,
     val updatedAt: Long,
     val totalBytes: Long

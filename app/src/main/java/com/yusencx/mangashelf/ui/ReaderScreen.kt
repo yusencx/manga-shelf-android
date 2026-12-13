@@ -3,6 +3,9 @@ package com.yusencx.mangashelf.ui
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -72,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -80,6 +84,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +108,7 @@ import com.yusencx.mangashelf.data.ReadingMode
 import com.yusencx.mangashelf.data.ReadingProgress
 import com.yusencx.mangashelf.data.Settings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -123,13 +129,18 @@ fun ReaderScreen(
     initialProgress: ReadingProgress?,
     hasNext: Boolean,
     hasPrevious: Boolean,
+    nextComicCoverUri: String?,
+    nextComicTitle: String?,
+    previousComicLastPageUri: String?,
+    previousComicTitle: String?,
     nextLoading: Boolean,
     onClose: (ReadingProgress) -> Unit,
     onProgress: (String, ReadingProgress) -> Unit,
     onZoomChange: (Float, Float) -> Unit,
     onSettingsChange: (Settings) -> Unit,
     onNext: (ReadingProgress) -> Unit,
-    onPrevious: (ReadingProgress) -> Unit
+    onPrevious: (ReadingProgress) -> Unit,
+    onPreviousAtEnd: (ReadingProgress) -> Unit
 ) {
     val pages = detail.pages
     val total = pages.size
@@ -160,6 +171,12 @@ fun ReaderScreen(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = savedPage)
     // 记录已解码页面的宽高比，滚动列表用它做占位高度，避免图片加载前高度为 0 导致整章同时进入组合
     val pageAspects = remember { HashMap<String, Float>() }
+    // 拖拽下一本时的内容位移与预览显示
+    var pullOffset by remember { mutableStateOf(Offset.Zero) }
+    var pullActive by remember { mutableStateOf(false) }
+    var pullTarget by remember { mutableStateOf(0) }
+    var pullSettle by remember { mutableStateOf<Job?>(null) }
+    var readerSize by remember { mutableStateOf(Size.Zero) }
 
     val latestPaged by rememberUpdatedState(pagedZoom)
     val latestScroll by rememberUpdatedState(scrollZoom)
@@ -293,6 +310,36 @@ fun ReaderScreen(
     LaunchedEffect(pagedZoom, scrollZoom) {
         delay(300)
         onZoomChange(pagedZoom, scrollZoom)
+    }
+
+    // 接近章节末尾/开头时预加载相邻漫画的首图/尾页，拖拽时能立即看到预览
+    val nearEnd = total > 0 && page >= total - 3
+    val nearStart = page <= 2
+    LaunchedEffect(nextComicCoverUri, nearEnd) {
+        val uri = nextComicCoverUri
+        if (!nearEnd || uri.isNullOrBlank()) return@LaunchedEffect
+        val loader = SingletonImageLoader.get(context)
+        runCatching {
+            loader.execute(
+                ImageRequest.Builder(context)
+                    .data(uri)
+                    .size(2048, 4096)
+                    .build()
+            )
+        }
+    }
+    LaunchedEffect(previousComicLastPageUri, nearStart) {
+        val uri = previousComicLastPageUri
+        if (!nearStart || uri.isNullOrBlank()) return@LaunchedEffect
+        val loader = SingletonImageLoader.get(context)
+        runCatching {
+            loader.execute(
+                ImageRequest.Builder(context)
+                    .data(uri)
+                    .size(2048, 4096)
+                    .build()
+            )
+        }
     }
 
     // 预加载：当前页前后 2 张最优先，然后按顺序加载后面的页，最后按倒序加载前面的页。
@@ -438,75 +485,229 @@ fun ReaderScreen(
                 }
             }
     ) {
-        if (mode == ReadingMode.PAGED) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(mode, direction, pagedZoom, page, total, hasNext, nextLoading) {
-                        if (mode != ReadingMode.PAGED || pagedZoom > 1.01f) {
-                            return@pointerInput
-                        }
-                        val threshold = 56.dp.toPx()
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val startPage = page
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            do {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                totalDx = change.position.x - down.position.x
-                                totalDy = change.position.y - down.position.y
-                            } while (event.changes.any { it.pressed })
-                            if (startPage != total - 1 || !hasNext || nextLoading) {
-                                return@awaitEachGesture
-                            }
-                            if (abs(totalDx) < threshold || abs(totalDx) <= abs(totalDy) * 1.5f) {
-                                return@awaitEachGesture
-                            }
-                            val forward = if (direction == ReadingDirection.LTR) {
-                                totalDx < 0
-                            } else {
-                                totalDx > 0
-                            }
-                            if (forward) onNext(currentProgress())
-                        }
-                    },
-                reverseLayout = direction == ReadingDirection.RTL,
-                userScrollEnabled = zoom <= 1.01f,
-                contentPadding = if (settings.pagedLayout == PagedLayout.ADJACENT) {
-                    androidx.compose.foundation.layout.PaddingValues(horizontal = 34.dp)
-                } else {
-                    androidx.compose.foundation.layout.PaddingValues(0.dp)
-                },
-                pageSpacing = if (settings.pagedLayout == PagedLayout.ADJACENT) 8.dp else 0.dp,
-                beyondViewportPageCount = 1
-            ) { index ->
-                val item = pages.getOrNull(index)
-                if (item != null) {
-                    PagedPage(
-                        page = item,
-                        fitMode = fitMode,
-                        zoom = zoom,
-                        onTap = { x, y -> handleContentTap(x, y) }
-                    )
-                }
-            }
-        } else {
-            ScrollReader(
-                pages = pages,
-                state = listState,
-                zoom = scrollZoom,
-                aspects = pageAspects,
-                flingSpeed = settings.scrollFlingSpeed,
-                endReached = page >= total - 1 && hasNext && !nextLoading,
-                direction = direction,
-                onNextBook = {
-                    if (hasNext && !nextLoading) onNext(currentProgress())
-                },
-                onTap = { x, y -> handleContentTap(x, y) }
+        if (pullActive) {
+            AdjacentComicPreview(
+                imageUri = if (pullTarget > 0) nextComicCoverUri else previousComicLastPageUri,
+                title = if (pullTarget > 0) nextComicTitle else previousComicTitle,
+                label = if (pullTarget > 0) "下一本" else "上一本"
             )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged {
+                    readerSize = Size(it.width.toFloat(), it.height.toFloat())
+                }
+                .graphicsLayer {
+                    translationX = pullOffset.x
+                    translationY = pullOffset.y
+                }
+                .pointerInput(
+                    mode,
+                    direction,
+                    page,
+                    total,
+                    hasNext,
+                    hasPrevious,
+                    nextLoading,
+                    pagedZoom,
+                    scrollZoom,
+                    readerSize
+                ) {
+                    if (nextLoading || readerSize == Size.Zero) return@pointerInput
+                    val atEnd = page >= total - 1 && hasNext
+                    val atStart = page <= 0 && hasPrevious
+                    if (!atEnd && !atStart) return@pointerInput
+                    if (mode == ReadingMode.PAGED && pagedZoom > 1.01f) {
+                        return@pointerInput
+                    }
+                    val slop = viewConfiguration.touchSlop
+                    val triggerSpeed = 1000.dp.toPx()
+
+                    fun settle(target: Offset, done: () -> Unit) {
+                        pullSettle?.cancel()
+                        pullSettle = scope.launch {
+                            animate(
+                                initialValue = pullOffset,
+                                targetValue = target,
+                                typeConverter = Offset.VectorConverter,
+                                animationSpec = tween(240)
+                            ) { value, _ ->
+                                pullOffset = value
+                            }
+                            done()
+                        }
+                    }
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (pullSettle?.isActive == true) {
+                            pullSettle?.cancel()
+                            pullOffset = Offset.Zero
+                            pullActive = false
+                        }
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        var axis = 0
+                        var target = 0
+                        var pulling = false
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!pulling) {
+                                if (abs(dx) <= slop && abs(dy) <= slop) {
+                                    continue
+                                }
+                                val horizontal = abs(dx) > abs(dy)
+                                val nextDirection = when {
+                                    mode == ReadingMode.PAGED && !horizontal -> 0
+                                    mode == ReadingMode.PAGED -> {
+                                        if (direction == ReadingDirection.LTR) {
+                                            if (dx < 0) 1 else -1
+                                        } else {
+                                            if (dx > 0) 1 else -1
+                                        }
+                                    }
+                                    horizontal -> {
+                                        if (scrollZoom > 1.01f) {
+                                            0
+                                        } else if (direction == ReadingDirection.LTR) {
+                                            if (dx < 0) 1 else -1
+                                        } else {
+                                            if (dx > 0) 1 else -1
+                                        }
+                                    }
+                                    else -> if (dy < 0) 1 else -1
+                                }
+                                if (nextDirection == 0) break
+                                val allowed = if (nextDirection > 0) atEnd else atStart
+                                if (!allowed) break
+                                axis = if (horizontal) 1 else 2
+                                target = nextDirection
+                                pulling = true
+                                pullTarget = target
+                                pullActive = true
+                            }
+                            if (pulling) {
+                                change.consume()
+                                val maxExtent = if (axis == 1) {
+                                    readerSize.width
+                                } else {
+                                    readerSize.height
+                                }
+                                val raw = if (axis == 1) dx else dy
+                                val pullSign = if (axis == 1) {
+                                    when {
+                                        target > 0 && direction == ReadingDirection.LTR -> -1f
+                                        target > 0 -> 1f
+                                        direction == ReadingDirection.LTR -> 1f
+                                        else -> -1f
+                                    }
+                                } else {
+                                    if (target > 0) -1f else 1f
+                                }
+                                val clamped = if (pullSign > 0f) {
+                                    raw.coerceIn(0f, maxExtent)
+                                } else {
+                                    raw.coerceIn(-maxExtent, 0f)
+                                }
+                                pullOffset = if (axis == 1) {
+                                    Offset(clamped, 0f)
+                                } else {
+                                    Offset(0f, clamped)
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                        if (!pulling) return@awaitEachGesture
+                        val velocity = tracker.calculateVelocity()
+                        val current = pullOffset
+                        val maxExtent = if (axis == 1) {
+                            readerSize.width
+                        } else {
+                            readerSize.height
+                        }
+                        val shown = if (axis == 1) abs(current.x) else abs(current.y)
+                        val progress = if (maxExtent > 0f) shown / maxExtent else 0f
+                        val pullSign = if (axis == 1) {
+                            if (current.x < 0f) -1f else if (current.x > 0f) 1f else 0f
+                        } else {
+                            if (current.y < 0f) -1f else if (current.y > 0f) 1f else 0f
+                        }
+                        val velocityAlong = if (axis == 1) {
+                            velocity.x * pullSign
+                        } else {
+                            velocity.y * pullSign
+                        }
+                        if (progress > 0.22f || velocityAlong > triggerSpeed) {
+                            val full = if (axis == 1) {
+                                Offset(maxExtent * pullSign, 0f)
+                            } else {
+                                Offset(0f, maxExtent * pullSign)
+                            }
+                            settle(full) {
+                                if (target > 0) {
+                                    onNext(currentProgress())
+                                } else {
+                                    onPreviousAtEnd(currentProgress())
+                                }
+                                scope.launch {
+                                    delay(700)
+                                    if (pullOffset != Offset.Zero) {
+                                        animate(
+                                            initialValue = pullOffset,
+                                            targetValue = Offset.Zero,
+                                            typeConverter = Offset.VectorConverter,
+                                            animationSpec = tween(200)
+                                        ) { value, _ ->
+                                            pullOffset = value
+                                        }
+                                        pullActive = false
+                                    }
+                                }
+                            }
+                        } else {
+                            settle(Offset.Zero) { pullActive = false }
+                        }
+                    }
+                }
+        ) {
+            if (mode == ReadingMode.PAGED) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    reverseLayout = direction == ReadingDirection.RTL,
+                    userScrollEnabled = zoom <= 1.01f,
+                    contentPadding = if (settings.pagedLayout == PagedLayout.ADJACENT) {
+                        androidx.compose.foundation.layout.PaddingValues(horizontal = 34.dp)
+                    } else {
+                        androidx.compose.foundation.layout.PaddingValues(0.dp)
+                    },
+                    pageSpacing = if (settings.pagedLayout == PagedLayout.ADJACENT) 8.dp else 0.dp,
+                    beyondViewportPageCount = 1
+                ) { index ->
+                    val item = pages.getOrNull(index)
+                    if (item != null) {
+                        PagedPage(
+                            page = item,
+                            fitMode = fitMode,
+                            zoom = zoom,
+                            onTap = { x, y -> handleContentTap(x, y) }
+                        )
+                    }
+                }
+            } else {
+                ScrollReader(
+                    pages = pages,
+                    state = listState,
+                    zoom = scrollZoom,
+                    aspects = pageAspects,
+                    flingSpeed = settings.scrollFlingSpeed,
+                    onTap = { x, y -> handleContentTap(x, y) }
+                )
+            }
         }
 
         // 顶部渐变与控制栏
@@ -837,16 +1038,12 @@ private fun ScrollReader(
     zoom: Float,
     aspects: MutableMap<String, Float>,
     flingSpeed: Float,
-    endReached: Boolean,
-    direction: ReadingDirection,
-    onNextBook: () -> Unit,
     onTap: (Float, Float) -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val horizontal = rememberScrollState()
     val latestOnTap by rememberUpdatedState(onTap)
-    val latestOnNextBook by rememberUpdatedState(onNextBook)
     val baseFling = ScrollableDefaults.flingBehavior()
     val flingBehavior = remember(baseFling, flingSpeed) {
         ScaledFlingBehavior(baseFling, flingSpeed.coerceIn(0.5f, 3f))
@@ -869,41 +1066,6 @@ private fun ScrollReader(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(endReached, direction, zoom) {
-                    if (!endReached) return@pointerInput
-                    val minDistance = 48.dp.toPx()
-                    val minSpeed = 650.dp.toPx()
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val tracker = VelocityTracker()
-                        tracker.addPosition(down.uptimeMillis, down.position)
-                        var last = down.position
-                        do {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            last = change.position
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                        } while (event.changes.any { it.pressed })
-                        val velocity = tracker.calculateVelocity()
-                        val dx = last.x - down.position.x
-                        val dy = last.y - down.position.y
-                        val swipeUp = -dy > minDistance &&
-                            -velocity.y > minSpeed &&
-                            abs(velocity.y) >= abs(velocity.x) * 1.2f
-                        val swipeAside = zoom <= 1.01f &&
-                            abs(dx) > minDistance &&
-                            abs(velocity.x) > minSpeed &&
-                            abs(velocity.x) >= abs(velocity.y) * 1.2f &&
-                            (
-                                if (direction == ReadingDirection.LTR) {
-                                    velocity.x < 0
-                                } else {
-                                    velocity.x > 0
-                                }
-                                )
-                        if (swipeUp || swipeAside) latestOnNextBook()
-                    }
-                }
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val width = size.width.coerceAtLeast(1)
@@ -1031,6 +1193,61 @@ private fun ReaderScrollBar(
             radius = radius,
             center = Offset(thumbX, centerY)
         )
+    }
+}
+
+@Composable
+private fun AdjacentComicPreview(
+    imageUri: String?,
+    title: String?,
+    label: String
+) {
+    val context = LocalContext.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (!imageUri.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(imageUri)
+                    .size(2048, 4096)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                    )
+                )
+                .padding(start = 24.dp, end = 24.dp, top = 36.dp, bottom = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 11.sp
+            )
+            if (!title.isNullOrBlank()) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
     }
 }
 

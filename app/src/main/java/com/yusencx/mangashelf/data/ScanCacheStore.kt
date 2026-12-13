@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.io.File
 
 data class ScanCache(
-    val version: Int = 2,
+    val version: Int = 3,
     val libraryKey: String,
     val scannedAt: Long,
     val scan: ScanResult,
@@ -33,7 +33,7 @@ class ScanCacheStore(context: Context) {
         if (!file.exists()) return@withContext null
         runCatching {
             val json = JSONObject(file.readText())
-            if (json.optInt("version", 0) != 2) return@runCatching null
+            if (json.optInt("version", 0) != 3) return@runCatching null
             if (json.optString("libraryKey") != key) return@runCatching null
             val scanJson = json.optJSONObject("scan") ?: return@runCatching null
             val comicsJson = json.optJSONObject("comics") ?: return@runCatching null
@@ -56,7 +56,7 @@ class ScanCacheStore(context: Context) {
             }
 
             ScanCache(
-                version = 2,
+                version = 3,
                 libraryKey = key,
                 scannedAt = json.optLong("scannedAt", 0L),
                 scan = parseScan(scanJson),
@@ -69,7 +69,7 @@ class ScanCacheStore(context: Context) {
         runCatching {
             file.parentFile?.mkdirs()
             val json = JSONObject()
-                .put("version", 2)
+                .put("version", 3)
                 .put("libraryKey", cache.libraryKey)
                 .put("scannedAt", cache.scannedAt)
                 .put("scan", scanToJson(cache.scan))
@@ -138,6 +138,9 @@ class ScanCacheStore(context: Context) {
             folderUri = folderUri,
             title = json.optString("title"),
             coverUri = json.optString("coverUri"),
+            lastPageUri = json.optString("lastPageUri").ifBlank {
+                json.optString("coverUri")
+            },
             pageCount = json.optInt("pageCount", 0),
             updatedAt = json.optLong("updatedAt", 0L),
             totalBytes = json.optLong("totalBytes", 0L)
@@ -202,6 +205,7 @@ class ScanCacheStore(context: Context) {
             .put("folderUri", summary.folderUri)
             .put("title", summary.title)
             .put("coverUri", summary.coverUri)
+            .put("lastPageUri", summary.lastPageUri)
             .put("pageCount", summary.pageCount)
             .put("updatedAt", summary.updatedAt)
             .put("totalBytes", summary.totalBytes)

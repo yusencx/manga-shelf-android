@@ -385,7 +385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openPreviousComic(finalProgress: ReadingProgress) {
+    fun openPreviousComic(finalProgress: ReadingProgress, startAtLastPage: Boolean = false) {
         if (_state.value.readerSwitching) return
         val reader = _state.value.reader ?: return
         val currentUri = reader.summary.folderUri
@@ -403,13 +403,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notify("无法打开上一本漫画")
                 return@launch
             }
+            val lastPageProgress = if (startAtLastPage && detail.pages.isNotEmpty()) {
+                ReadingProgress(
+                    page = detail.pages.size - 1,
+                    total = detail.pages.size,
+                    ratio = 1f,
+                    updatedAt = System.currentTimeMillis()
+                )
+            } else {
+                null
+            }
             _state.update { state ->
                 if (state.reader?.summary?.folderUri != currentUri) {
                     state.copy(readerSwitching = false)
                 } else {
                     state.copy(
                         reader = detail,
-                        readerInitialProgress = null,
+                        readerInitialProgress = lastPageProgress,
                         readerSwitching = false
                     )
                 }

@@ -32,6 +32,8 @@ fun MangaShelfApp(viewModel: MainViewModel = viewModel()) {
                 val hasNext = readerIndex >= 0 &&
                     readerIndex < state.readerQueue.size - 1
                 val hasPrevious = readerIndex > 0
+                val nextComic = state.readerQueue.getOrNull(readerIndex + 1)
+                val previousComic = state.readerQueue.getOrNull(readerIndex - 1)
                 key(reader.summary.folderUri) {
                     ReaderScreen(
                         detail = reader,
@@ -39,6 +41,10 @@ fun MangaShelfApp(viewModel: MainViewModel = viewModel()) {
                         initialProgress = state.readerInitialProgress,
                         hasNext = hasNext,
                         hasPrevious = hasPrevious,
+                        nextComicCoverUri = nextComic?.coverUri,
+                        nextComicTitle = nextComic?.title,
+                        previousComicLastPageUri = previousComic?.lastPageUri,
+                        previousComicTitle = previousComic?.title,
                         nextLoading = state.readerSwitching,
                         onClose = { viewModel.closeReader(it) },
                         onProgress = { folderUri, progress ->
@@ -49,7 +55,10 @@ fun MangaShelfApp(viewModel: MainViewModel = viewModel()) {
                         },
                         onSettingsChange = { next -> viewModel.updateSettings(next) },
                         onNext = { progress -> viewModel.openNextComic(progress) },
-                        onPrevious = { progress -> viewModel.openPreviousComic(progress) }
+                        onPrevious = { progress -> viewModel.openPreviousComic(progress) },
+                        onPreviousAtEnd = { progress ->
+                            viewModel.openPreviousComic(progress, startAtLastPage = true)
+                        }
                     )
                 }
             } else {

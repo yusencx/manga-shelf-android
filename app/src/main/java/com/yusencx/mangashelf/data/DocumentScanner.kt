@@ -416,6 +416,7 @@ class DocumentScanner(private val context: Context) {
             folderUri = documentUri.toString(),
             title = displayTitle,
             coverUri = pages.first().uri,
+            lastPageUri = pages.last().uri,
             pageCount = pages.size,
             updatedAt = pages.maxOf { it.modifiedAt },
             totalBytes = pages.sumOf { it.size }
