@@ -522,6 +522,7 @@ fun ReaderScreen(
                 .graphicsLayer {
                     translationX = pullOffset.x
                     translationY = pullOffset.y
+                    clip = true
                 }
                 .background(Color.Black)
                 .pointerInput(
@@ -586,16 +587,8 @@ fun ReaderScreen(
                                 }
                                 val horizontal = abs(dx) > abs(dy)
                                 val nextDirection = when {
-                                    mode == ReadingMode.PAGED && !horizontal -> 0
-                                    mode == ReadingMode.PAGED -> {
-                                        if (direction == ReadingDirection.LTR) {
-                                            if (dx < 0) 1 else -1
-                                        } else {
-                                            if (dx > 0) 1 else -1
-                                        }
-                                    }
                                     horizontal -> {
-                                        if (scrollZoom > 1.01f) {
+                                        if (mode == ReadingMode.SCROLL && scrollZoom > 1.01f) {
                                             0
                                         } else if (direction == ReadingDirection.LTR) {
                                             if (dx < 0) 1 else -1
