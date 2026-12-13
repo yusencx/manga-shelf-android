@@ -32,13 +32,31 @@ data class UiState(
     val reader: ComicDetail? = null,
     val readerInitialProgress: ReadingProgress? = null,
     val readerQueue: List<ComicSummary> = emptyList(),
-    val readerSwitching: Boolean = false
+    val readerSwitching: Boolean = false,
+    val libraryPage: Int = 1
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = LibraryRepository(application)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    // 书架列表的滚动位置：进入阅读器再返回时恢复，不放进 UiState 以免滚动时触发重组
+    var libraryScrollIndex: Int = 0
+        private set
+    var libraryScrollOffset: Int = 0
+        private set
+
+    fun setLibraryPage(page: Int) {
+        val next = page.coerceAtLeast(1)
+        if (_state.value.libraryPage == next) return
+        _state.update { it.copy(libraryPage = next) }
+    }
+
+    fun setLibraryScroll(index: Int, offset: Int) {
+        libraryScrollIndex = index
+        libraryScrollOffset = offset
+    }
 
     init {
         viewModelScope.launch {

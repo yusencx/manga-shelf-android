@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +99,7 @@ import com.yusencx.mangashelf.ui.components.AddComicCard
 import com.yusencx.mangashelf.ui.components.ComicCard
 import com.yusencx.mangashelf.ui.components.ContinueRow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 
 private enum class SortMode { TITLE, UPDATED, PROGRESS }
 
@@ -117,8 +119,10 @@ fun LibraryScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    var page by remember { mutableStateOf(1) }
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = viewModel.libraryScrollIndex,
+        initialFirstVisibleItemScrollOffset = viewModel.libraryScrollOffset
+    )
     var renameTarget by remember { mutableStateOf<LibraryShelf?>(null) }
     var propertiesTarget by remember { mutableStateOf<LibraryShelf?>(null) }
     var removeTarget by remember { mutableStateOf<LibraryShelf?>(null) }
@@ -209,33 +213,66 @@ fun LibraryScreen(
         1,
         (filteredComics.size + pageSize - 1) / pageSize
     )
-    val currentPage = page.coerceIn(1, listPageCount)
+    val currentPage = state.libraryPage.coerceIn(1, listPageCount)
     val pagedComics = remember(filteredComics, currentPage, pageSize) {
         filteredComics
             .drop((currentPage - 1) * pageSize)
             .take(pageSize)
     }
 
-    // 预先把当前页封面送进 Coil 缓存，避免列表末尾的封面在滚动中显示占位底色
+    // 只预载视口附近的封面：整页一起排队会占满解码队列，反而让屏幕上的封面先黑着
     val coverContext = LocalContext.current
-    LaunchedEffect(pagedComics) {
+    LaunchedEffect(pagedComics, gridState) {
         val loader = SingletonImageLoader.get(coverContext)
-        pagedComics.forEach { comic ->
-            if (comic.coverUri.isBlank()) return@forEach
-            loader.enqueue(
-                ImageRequest.Builder(coverContext)
-                    .data(comic.coverUri)
-                    .size(480, 640)
-                    .build()
-            )
+        val requested = mutableSetOf<String>()
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+        }.collect { visibleKeys ->
+            if (pagedComics.isEmpty() || visibleKeys.isEmpty()) return@collect
+            val indices = visibleKeys
+                .mapNotNull { key -> pagedComics.indexOfFirst { it.folderUri == key } }
+                .filter { it >= 0 }
+            if (indices.isEmpty()) return@collect
+            val from = (indices.min() - 2).coerceAtLeast(0)
+            val to = (indices.max() + 6).coerceAtMost(pagedComics.lastIndex)
+            for (index in from..to) {
+                val comic = pagedComics[index]
+                if (comic.coverUri.isBlank() || !requested.add(comic.coverUri)) continue
+                loader.enqueue(
+                    ImageRequest.Builder(coverContext)
+                        .data(comic.coverUri)
+                        .size(480, 640)
+                        .build()
+                )
+            }
         }
     }
 
+    // 切换标签、搜索、排序或每页本数时才回到第 1 页；从阅读器返回时不重置
+    var selectionKey by remember { mutableStateOf<List<Any?>?>(null) }
     LaunchedEffect(state.selection, query, sort, pageSize) {
-        page = 1
+        val key = listOf(state.selection, query, sort, pageSize)
+        if (selectionKey != null && selectionKey != key) {
+            viewModel.setLibraryPage(1)
+        }
+        selectionKey = key
     }
+    // 页码或每页本数变化时回到顶部；从阅读器返回时沿用之前的滚动位置
+    var scrollResetKey by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     LaunchedEffect(currentPage, pageSize) {
-        gridState.scrollToItem(0)
+        val key = currentPage to pageSize
+        if (scrollResetKey != null && scrollResetKey != key) {
+            gridState.scrollToItem(0)
+            viewModel.setLibraryScroll(0, 0)
+        }
+        scrollResetKey = key
+    }
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            viewModel.setLibraryScroll(index, offset)
+        }
     }
 
     fun select(selection: LibrarySelection) {
@@ -495,7 +532,9 @@ fun LibraryScreen(
                                         page = currentPage,
                                         totalPages = listPageCount,
                                         onChange = { next ->
-                                            page = next.coerceIn(1, listPageCount)
+                                            viewModel.setLibraryPage(
+                                                next.coerceIn(1, listPageCount)
+                                            )
                                         }
                                     )
                                 }
@@ -529,7 +568,9 @@ fun LibraryScreen(
                                         page = currentPage,
                                         totalPages = listPageCount,
                                         onChange = { next ->
-                                            page = next.coerceIn(1, listPageCount)
+                                            viewModel.setLibraryPage(
+                                                next.coerceIn(1, listPageCount)
+                                            )
                                         }
                                     )
                                 }

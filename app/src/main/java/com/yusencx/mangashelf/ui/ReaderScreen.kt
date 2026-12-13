@@ -251,7 +251,13 @@ fun ReaderScreen(
     // 滚动位置与当前页同步
     LaunchedEffect(mode, total) {
         if (mode == ReadingMode.PAGED) return@LaunchedEffect
-        listState.scrollToItem(page.coerceIn(0, (total - 1).coerceAtLeast(0)))
+        val target = page.coerceIn(0, (total - 1).coerceAtLeast(0))
+        if (scrollRatio >= 0.999f && total > 0) {
+            // 从尾页进入时滚到列表真正的末尾，最后一页比屏幕高也能看到底部
+            listState.scrollToItem(total - 1, Int.MAX_VALUE)
+        } else {
+            listState.scrollToItem(target)
+        }
         snapshotFlow {
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo
@@ -459,6 +465,18 @@ fun ReaderScreen(
 
     val gradientAlpha = 0.72f * settings.chromeGradientOpacity
 
+    // 滚动模式按真实滚动边界判断首尾，最后一页比屏幕高时也能触发拖拽
+    val canPullNext = hasNext && if (mode == ReadingMode.PAGED) {
+        page >= total - 1
+    } else {
+        !listState.canScrollForward
+    }
+    val canPullPrevious = hasPrevious && if (mode == ReadingMode.PAGED) {
+        page <= 0
+    } else {
+        !listState.canScrollBackward
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -490,7 +508,9 @@ fun ReaderScreen(
                 label = if (pullTarget > 0) "下一本" else "上一本",
                 axis = pullAxis,
                 target = pullTarget,
-                direction = direction
+                direction = direction,
+                pull = pullOffset,
+                size = readerSize
             )
         }
         Box(
@@ -503,21 +523,23 @@ fun ReaderScreen(
                     translationX = pullOffset.x
                     translationY = pullOffset.y
                 }
+                .background(Color.Black)
                 .pointerInput(
                     mode,
                     direction,
-                    page,
                     total,
-                    hasNext,
-                    hasPrevious,
+                    canPullNext,
+                    canPullPrevious,
                     nextLoading,
                     pagedZoom,
                     scrollZoom,
                     readerSize
                 ) {
-                    if (nextLoading || readerSize == Size.Zero) return@pointerInput
-                    val atEnd = page >= total - 1 && hasNext
-                    val atStart = page <= 0 && hasPrevious
+                    if (nextLoading || readerSize == Size.Zero || total == 0) {
+                        return@pointerInput
+                    }
+                    val atEnd = canPullNext
+                    val atStart = canPullPrevious
                     if (!atEnd && !atStart) return@pointerInput
                     if (mode == ReadingMode.PAGED && pagedZoom > 1.01f) {
                         return@pointerInput
@@ -1204,18 +1226,18 @@ private fun AdjacentComicPreview(
     label: String,
     axis: Int,
     target: Int,
-    direction: ReadingDirection
+    direction: ReadingDirection,
+    pull: Offset,
+    size: Size
 ) {
     val context = LocalContext.current
-    val labelAlignment = when {
-        axis == 1 -> {
-            val revealRight = (target > 0 && direction == ReadingDirection.LTR) ||
-                (target < 0 && direction == ReadingDirection.RTL)
-            if (revealRight) Alignment.CenterEnd else Alignment.CenterStart
-        }
-        target > 0 -> Alignment.BottomCenter
-        else -> Alignment.TopCenter
-    }
+    val density = LocalDensity.current
+    val revealRight = (target > 0 && direction == ReadingDirection.LTR) ||
+        (target < 0 && direction == ReadingDirection.RTL)
+    val distance = if (axis == 1) abs(pull.x) else abs(pull.y)
+    val span = if (axis == 1) size.width else size.height
+    val hidden = (span - distance).coerceAtLeast(0f)
+    val hiddenDp = with(density) { hidden.toDp() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1237,15 +1259,25 @@ private fun AdjacentComicPreview(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.42f))
         )
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.92f),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
+        // 文字只放在已经露出的那条区域内，拖出多少就显示多少
+        Box(
             modifier = Modifier
-                .align(labelAlignment)
-                .padding(36.dp)
-        )
+                .fillMaxSize()
+                .padding(
+                    start = if (axis == 1 && revealRight) hiddenDp else 0.dp,
+                    end = if (axis == 1 && !revealRight) hiddenDp else 0.dp,
+                    top = if (axis != 1 && target > 0) hiddenDp else 0.dp,
+                    bottom = if (axis != 1 && target < 0) hiddenDp else 0.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 

@@ -30,7 +30,10 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +65,8 @@ fun ComicCard(
 ) {
     val percent = if (progress != null) progressPercent(progress.page, comic.pageCount) else 0
     val coverContext = LocalContext.current
-    val coverRequest = remember(comic.coverUri) {
+    var coverRetry by remember(comic.coverUri) { mutableStateOf(0) }
+    val coverRequest = remember(comic.coverUri, coverRetry) {
         ImageRequest.Builder(coverContext)
             .data(comic.coverUri)
             .size(480, 640)
@@ -90,6 +94,7 @@ fun ComicCard(
                 model = coverRequest,
                 contentDescription = comic.title,
                 contentScale = ContentScale.Crop,
+                onError = { if (coverRetry < 3) coverRetry++ },
                 modifier = Modifier.fillMaxSize()
             )
 

@@ -13,7 +13,7 @@ class MangaShelfApplication : Application(), SingletonImageLoader.Factory {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.35)
                     .build()
             }
             .diskCache {
